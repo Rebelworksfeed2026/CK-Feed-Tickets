@@ -645,21 +645,54 @@ totalsEl("calculateTotals").addEventListener("click",async()=>{
    select.value=previous;
   }catch(e){document.getElementById('quickTankStatus').textContent='Driver list unavailable: '+e.message;}
  }
+ const query=document.getElementById('quickTankQuery');
+ const scope=document.createElement('select'),farmSelect=document.createElement('select');
+ scope.setAttribute('aria-label','Manager or customer');farmSelect.setAttribute('aria-label','Farm');
+ const scopeLabel=document.createElement('label');scopeLabel.textContent='Manager or customer';
+ const farmLabel=document.createElement('label');farmLabel.textContent='Farm';
+ scope.add(new Option('Search by name or tank',''));
+ query.after(scopeLabel,scope,farmLabel,farmSelect);
+ farmSelect.hidden=farmLabel.hidden=true;
+ let choices=null;
+ async function loadScopes(){
+  const [directory,management,customers]=await Promise.all([CKCloud.listFarmsAndTanks(),CKCloud.listManagersAndAssignments(),CKCloud.listCustomers()]);
+  choices={directory,management,customers};
+  const previous=scope.value;scope.replaceChildren(new Option('Search by name or tank',''));
+  for(const c of customers)scope.add(new Option(c.name+' — All tanks combined','c:'+c.id));
+  for(const m of management.managers)scope.add(new Option(m.name,'m:'+m.id));
+  scope.value=previous;updateFarms();
+ }
+ function scopedFarms(){
+  if(!choices||!scope.value)return [];
+  const id=scope.value.slice(2),today=localDate(new Date());
+  return choices.directory.farms.filter(f=>scope.value.startsWith('c:')?f.customer_id===id:choices.management.assignments.some(a=>a.manager_id===id&&a.farm_id===f.id&&a.effective_from<=today&&(!a.effective_to||a.effective_to>=today)));
+ }
+ function updateFarms(){
+  const previous=farmSelect.value;farmSelect.replaceChildren(new Option('All farms combined',''));
+  for(const f of scopedFarms())farmSelect.add(new Option(f.name,f.id));
+  if([...farmSelect.options].some(o=>o.value===previous))farmSelect.value=previous;
+  farmSelect.hidden=farmLabel.hidden=!scope.value;
+ }
+ scope.addEventListener('change',()=>{query.value='';farmSelect.value='';updateFarms();});
+ query.addEventListener('input',()=>{scope.value='';updateFarms();});
+ document.addEventListener('ck-scopes-ready',()=>loadScopes().catch(e=>{document.getElementById('quickTankStatus').textContent=e.message;}));
+ scope.addEventListener('focus',()=>loadScopes().catch(e=>{document.getElementById('quickTankStatus').textContent=e.message;}));
  document.getElementById('quickDriver').addEventListener('focus',loadQuickDrivers);
  window.addEventListener('DOMContentLoaded',loadQuickDrivers,{once:true});
  document.getElementById('quickTankRun').addEventListener('click',async()=>{
   const q=normalize(document.getElementById('quickTankQuery').value),status=document.getElementById('quickTankStatus'),out=document.getElementById('quickTankResults'),button=document.getElementById('quickTankRun');
-  out.replaceChildren();const selectedDriver=document.getElementById('quickDriver').value;if(!q&&!selectedDriver){status.textContent='Enter a farm or tank, or select a driver.';return;}
+  out.replaceChildren();const selectedDriver=document.getElementById('quickDriver').value;if(!q&&!selectedDriver&&!scope.value){status.textContent='Enter a farm or tank, or select a driver.';return;}
   button.disabled=true;status.textContent='Checking saved deliveries and tank assignments…';
   try{
    const now=dateStart(new Date()),yearStart=new Date(now.getFullYear(),0,1),tomorrow=new Date(now);tomorrow.setDate(tomorrow.getDate()+1);
    const [directory,tickets,drivers,management]=await Promise.all([CKCloud.listFarmsAndTanks(),CKCloud.listTicketsForPeriod(localDate(yearStart),localDate(tomorrow)),CKCloud.listDrivers(),CKCloud.listManagersAndAssignments()]);
-   const matchingManagers=management.managers.filter(m=>normalize(m.name).includes(q));
+   const matchingManagers=management.managers.filter(m=>q&&(normalize(m.name).includes(q)||q===normalize(m.name)+'sfarm'||q===normalize(m.name)+'sfarms'));
    const managerIds=new Set(matchingManagers.map(m=>m.id));
    const managerFarmIds=new Set(management.assignments.filter(a=>managerIds.has(a.manager_id)&&a.effective_from<=localDate(now)&&(!a.effective_to||a.effective_to>=localDate(now))).map(a=>a.farm_id));
    const farms=directory.farms.filter(f=>normalize(f.name).includes(q)||managerFarmIds.has(f.id));
    const tankMatches=directory.tanks.filter(t=>{const label=normalize(t.tank_label);if(/^\d+$/.test(q))return (String(t.tank_label).match(/\d+/g)||[]).some(n=>String(Number(n))===String(Number(q)));return label.includes(q);});
-   const matched=directory.tanks.filter(t=>farms.some(f=>f.id===t.farm_id)||tankMatches.some(m=>m.id===t.id));
+   const chosenIds=new Set(scopedFarms().filter(f=>!farmSelect.value||f.id===farmSelect.value).map(f=>f.id));
+   const matched=directory.tanks.filter(t=>scope.value?chosenIds.has(t.farm_id):farms.some(f=>f.id===t.farm_id)||tankMatches.some(m=>m.id===t.id));
    if(q&&!matched.length){status.textContent='No matching manager, farm or tank. Check the spelling.';return;}
    const active=tickets.filter(t=>t.is_test!==true&&Number(t.tons)>0&&(!selectedDriver||t.driver_id===selectedDriver));
    const byId=new Map(active.map(t=>[t.id,t]));
@@ -668,7 +701,7 @@ totalsEl("calculateTotals").addEventListener("click",async()=>{
    const monday=new Date(now);monday.setDate(now.getDate()-(now.getDay()+6)%7);
    const month=new Date(now.getFullYear(),now.getMonth(),1);
    let counted=0;
-   if(!q){
+   if(!q&&!scope.value){
     const card=document.createElement('div');card.style.cssText='border:1px solid #c4d5e2;border-radius:10px;padding:12px;margin:10px 0;background:white';
     const heading=document.createElement('strong');heading.textContent=drivers.find(d=>d.id===selectedDriver)?.name||'Selected driver';card.appendChild(heading);
     const stats=document.createElement('p');stats.textContent=active.length+' loads · '+active.reduce((n,t)=>n+Number(t.tons||0),0).toFixed(2)+' tons this year';card.appendChild(stats);
@@ -679,12 +712,14 @@ totalsEl("calculateTotals").addEventListener("click",async()=>{
     }
     out.appendChild(card);status.textContent='Driver delivery totals · test tickets excluded. Search a tank or farm to filter this driver.';return;
    }
-   for(const tank of matched){
-    const farm=farmById.get(tank.farm_id);if(!farm)continue;
-    const rows=allocations.filter(a=>a.tank_id===tank.id).map(a=>({a,t:byId.get(a.ticket_id)})).filter(x=>x.t&&farm.customer_id&&x.t.customer_id===farm.customer_id);
+   const tankMap=new Map(matched.map(t=>[t.id,t]));
+   const valid=allocations.map(a=>({a,t:byId.get(a.ticket_id),tank:tankMap.get(a.tank_id)})).filter(x=>{const f=farmById.get(x.tank?.farm_id);return x.t&&f?.customer_id&&x.t.customer_id===f.customer_id;});
+   const groups=[{name:(scope.value?(farmSelect.value?farmSelect.selectedOptions[0].textContent:scope.selectedOptions[0].textContent):'Search results')+' — Combined total',rows:valid},...matched.map(t=>({name:(farmById.get(t.farm_id)?.name||'')+' — '+t.tank_label,rows:valid.filter(x=>x.a.tank_id===t.id)}))];
+   for(const group of groups){
+    const rows=group.rows;
     const sum=from=>rows.filter(x=>x.t.delivery_date>=localDate(from)&&x.t.delivery_date<=localDate(now)).reduce((n,x)=>n+Number(x.a.tons||0),0);
-    const card=document.createElement('div');card.style.cssText='border:1px solid #c4d5e2;border-radius:10px;padding:12px;margin:10px 0;background:white;max-width:100%;box-sizing:border-box';
-    const title=document.createElement('strong');title.textContent=farm.name+' — '+tank.tank_label;title.style.cssText='display:block;font-size:17px;margin-bottom:10px;overflow-wrap:anywhere';card.appendChild(title);
+    const card=document.createElement('details');card.style.cssText='border:1px solid #c4d5e2;border-radius:10px;padding:12px;margin:10px 0;background:white;max-width:100%;box-sizing:border-box';card.open=counted===0;
+    const title=document.createElement('summary');title.textContent=group.name;title.style.cssText='cursor:pointer;font-size:17px;font-weight:750;margin-bottom:10px;overflow-wrap:anywhere';card.appendChild(title);
     const grid=document.createElement('div');grid.style.cssText='display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px';
     for(const [label,from] of [['Daily',now],['Weekly',monday],['Monthly',month],['Yearly',yearStart]]){
       const cell=document.createElement('div');cell.style.cssText='padding:10px 6px;border-radius:8px;background:#edf3f8;min-width:0;text-align:center';
@@ -693,9 +728,9 @@ totalsEl("calculateTotals").addEventListener("click",async()=>{
       const unit=document.createElement('div');unit.textContent='tons';unit.style.cssText='font-size:12px;color:#516b80';
       cell.append(heading,value,unit);grid.appendChild(cell);
     }
-    card.appendChild(grid);out.appendChild(card);counted++;
+    card.appendChild(grid);out.appendChild(card);if(counted>0)card.addEventListener('toggle',()=>{if(card.open)for(const other of out.querySelectorAll('details'))if(other!==card&&other!==out.firstElementChild)other.open=false;});counted++;
    }
-   status.textContent=counted+' tank(s) · tons · '+(selectedDriver?(drivers.find(d=>d.id===selectedDriver)?.name||'selected driver'):'all drivers')+' · '+now.getFullYear()+' calendar-year data. Unassigned tickets are not included; missing customer links are excluded.';
+   status.textContent=matched.length+' tank(s) · tons · '+(selectedDriver?(drivers.find(d=>d.id===selectedDriver)?.name||'selected driver'):'all drivers')+' · '+now.getFullYear()+' calendar-year data. Unassigned tickets are not included; missing customer links are excluded.';
   }catch(e){status.textContent='Lookup unavailable: '+e.message;}
   finally{button.disabled=false;}
  });
@@ -1646,6 +1681,7 @@ async function showSignedIn(profile) {
     $("managerAdmin").hidden = !profile.is_admin;
     if(profile.is_admin) refreshManagers();
     loadTotalsOptions();
+    document.dispatchEvent(new Event('ck-scopes-ready'));
     $("officeTile").hidden = !(profile.is_office || profile.is_admin);
     $("cameraTile").hidden = true;
     $("quickCamera").hidden = Boolean(profile.is_office);
