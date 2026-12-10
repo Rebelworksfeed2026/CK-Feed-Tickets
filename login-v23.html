@@ -1138,6 +1138,30 @@ if(dashboard && cameraTile && ticketEntryTile && weekTile) {
       const isTank=/\b(tank|pond|ponds|received|got|delivered|destination)\b/.test(q);
       const isDriver=/\b(hauled|haul|hall|driver|loads|trips)\b/.test(q);
       const periodLabel=period==="today"?"today":period==="yesterday"?"yesterday":period.startsWith("last ")?period:"this "+period;
+      // Named farm totals use verified customer-matched allocations.
+      const farmWords=v=>String(v||"").toLowerCase().replace(/\bponds\b/g,"pond").replace(/\bfarms\b/g,"farm").replace(/[^a-z0-9]/g,"");
+      const farmMatches=directory.farms.filter(f=>{const n=farmWords(f.name);return n.length>=4&&farmWords(q).includes(n)&&(!customer||f.customer_id===customer.id);});
+      if(farmMatches.length && /\b(tons?|feed|how much|how many|compare)\b/.test(q) && !/\b(?:tank|pond)\s*(?:number\s*)?\d{1,4}\b/.test(q)){
+        if(farmMatches.length!==1){askAnswer.textContent="Please specify one farm and customer.";return;}
+        const farm=farmMatches[0],tankIds=new Set(directory.tanks.filter(t=>t.farm_id===farm.id).map(t=>t.id));
+        const summarize=async rows=>{
+          const ids=new Set(rows.filter(t=>t.is_test!==true&&farm.customer_id&&t.customer_id===farm.customer_id&&(!driver||t.driver_id===driver.id)).map(t=>t.id));
+          const matched=(await CKCloud.listReportTankAllocations([...ids])).filter(a=>ids.has(a.ticket_id)&&tankIds.has(a.tank_id));
+          return {tons:matched.reduce((sum,a)=>sum+Math.round(Number(a.tons)*100),0)/100,loads:new Set(matched.map(a=>a.ticket_id)).size};
+        };
+        if(/\b(?:last|previous) week\b/.test(q)&&/\bthis week\b/.test(q)){
+          const monday=new Date(now.getFullYear(),now.getMonth(),now.getDate());monday.setDate(monday.getDate()-(monday.getDay()+6)%7);
+          const prior=new Date(monday);prior.setDate(prior.getDate()-7);
+          const tomorrow=new Date(now.getFullYear(),now.getMonth(),now.getDate()+1);
+          const [current,previous]=await Promise.all([CKCloud.listTicketsForPeriod(askISO(monday),askISO(tomorrow)),CKCloud.listTicketsForPeriod(askISO(prior),askISO(monday))]);
+          const [c,p]=await Promise.all([summarize(current),summarize(previous)]);
+          askAnswer.textContent=farm.name+" — "+(driver?driver.name:"All drivers")+"\nThis week so far: "+askFmt(c.tons)+" tons ("+c.loads+" loads)\nLast week: "+askFmt(p.tons)+" tons ("+p.loads+" loads)\nDifference: "+askFmt(Math.abs(c.tons-p.tons))+" tons "+(c.tons>=p.tons?"more":"less")+" this week.\nVerified assignments only.";
+        }else{
+          const result=await summarize(scoped);
+          askAnswer.textContent=farm.name+" — "+(driver?driver.name:"All drivers")+" hauled "+askFmt(result.tons)+" tons in "+result.loads+" loads "+periodLabel+". Verified assignments only.";
+        }
+        return;
+      }
       // Customer-only latest delivery: do not require a tank number.
       if(asksLatest && customer && !/\b(?:tank|pond)\s*(?:number\s*)?\d{1,4}\b/.test(q) && !/\b\d{1,4}\s*(?:tank|pond)\b/.test(q) && !/\b(?:delta\s*(?:cat|catfish)?|tackett)\s+\d{1,4}\b/.test(q)){
         const latest=scoped.slice().sort((a,b)=>String(b.delivery_date).localeCompare(String(a.delivery_date))||Number(b.ticket_number)-Number(a.ticket_number))[0];
