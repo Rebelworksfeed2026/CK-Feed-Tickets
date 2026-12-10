@@ -713,7 +713,7 @@ if(dashboard && cameraTile && ticketEntryTile && weekTile) {
   deliveryDisclosure.id="todayDeliveriesDisclosure";
   deliveryDisclosure.style.cssText="margin:10px 0;border:1px solid #cbd9e2;border-radius:10px;background:#eef3f6;overflow:hidden";
   const deliverySummary=document.createElement("summary");
-  deliverySummary.textContent="Today's Feed Deliveries";
+  deliverySummary.textContent="Today's Feed Deliveries / Drivers";
   deliverySummary.style.cssText="cursor:pointer;font-size:19px;font-weight:750;color:#183449;padding:16px;list-style:inside";
   deliveryDisclosure.appendChild(deliverySummary);
   dashboard.insertBefore(deliveryDisclosure,weekTile);
@@ -815,7 +815,7 @@ if(dashboard && cameraTile && ticketEntryTile && weekTile) {
   // Never delete a parent while the live directory element is still inside it.
   const directory=$("driverDirectory");
   const originalDirectoryTile=directory?.closest(".tile");
-  if(directory)panels[0].appendChild(directory);
+  if(directory){weekTile.prepend(directory);directory.style.cssText="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;margin-bottom:8px";}
   if(originalDirectoryTile)originalDirectoryTile.remove();
   let unlabeledSettingsCount=0;
   for(const tile of otherTiles) {
@@ -839,6 +839,7 @@ if(dashboard && cameraTile && ticketEntryTile && weekTile) {
     // Hide the first obsolete unlabeled Settings disclosure; keep its DOM intact.
     if(!label && index===5 && ++unlabeledSettingsCount===1)inner.hidden=true;
   }
+  if(!panels[0].children.length)panels[0].parentElement.hidden=true;
   // Put manager controls in the Managers section rather than hiding them inside Farms.
   const managerControls=$("managerAdmin");
   if(managerControls){
@@ -1642,14 +1643,24 @@ async function showSignedIn(profile) {
           option.textContent = d.name + " — " + d.company;
           $("cloudDriver").appendChild(option);
         }
-        const item = document.createElement("p");
-        item.textContent = d.name + " — " + d.company + (d.is_admin ? " (Administrator)" : d.is_office ? " (Office)" : "");
-        $("driverDirectory").appendChild(item);
+        if(!d.is_office){
+          const item=document.createElement("button");
+          item.type="button";item.textContent=d.name;item.dataset.driverId=d.id;
+          item.style.cssText="margin:0;padding:10px 4px;font-size:14px;background:#dce8f1;color:#183449";
+          item.addEventListener("click",()=>{
+            $("cloudDriver").value=d.id;
+            $("cloudDriver").dispatchEvent(new Event("change",{bubbles:true}));
+            $("loadWeek").click();
+          });
+          $("driverDirectory").appendChild(item);
+        }
       }
       if (!profile.is_office) {
         const mine = drivers.find(d => d.id === profile.id);
         if (mine) $("cloudDriver").value = mine.id;
       }
+      const highlightDriver=()=>{for(const b of $("driverDirectory").querySelectorAll("button[data-driver-id]")){const selected=b.dataset.driverId===$("cloudDriver").value;b.style.background=selected?"#17628e":"#dce8f1";b.style.color=selected?"white":"#183449";b.setAttribute("aria-pressed",String(selected));}};
+      $("cloudDriver").onchange=highlightDriver;highlightDriver();
       $("loadWeek").click();
     } catch (err) {
       $("driverDirectory").textContent = "Could not load driver directory: " + err.message;
