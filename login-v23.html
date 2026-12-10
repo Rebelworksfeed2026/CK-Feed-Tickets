@@ -414,6 +414,31 @@ window.CKCloud = (() => {
     if(!Array.isArray(assigned)||assigned.length!==1)throw Error("Tank assignment was not confirmed");
     return {status:"assigned",tank:candidates[0].tank_label};
   }
+  async function compressTicketPhoto(file) {
+    if(file.size<=250000)return file;
+    const url=URL.createObjectURL(file);
+    try {
+      const img=new Image();
+      await new Promise((resolve,reject)=>{img.onload=resolve;img.onerror=reject;img.src=url;});
+      const scale=Math.min(1,2000/Math.max(img.naturalWidth,img.naturalHeight));
+      const canvas=document.createElement("canvas");
+      canvas.width=Math.max(1,Math.round(img.naturalWidth*scale));
+      canvas.height=Math.max(1,Math.round(img.naturalHeight*scale));
+      const ctx=canvas.getContext("2d");
+      ctx.fillStyle="#fff";ctx.fillRect(0,0,canvas.width,canvas.height);
+      ctx.drawImage(img,0,0,canvas.width,canvas.height);
+      let best=null;
+      for(const quality of [0.88,0.80,0.72,0.64]){
+        const blob=await new Promise(resolve=>canvas.toBlob(resolve,"image/jpeg",quality));
+        if(!blob)continue;
+        best=blob;
+        if(blob.size<=250000)break;
+      }
+      if(!best||best.size>=file.size)return file;
+      return new File([best],file.name.replace(/\.[^.]+$/,"")+".jpg",{type:"image/jpeg",lastModified:file.lastModified});
+    } catch(error){console.warn("Ticket compression unavailable; retaining original",error);return file;}
+    finally{URL.revokeObjectURL(url);}
+  }
   async function saveTicketWithPhoto(ticket,file) {
     if (!session?.access_token) throw Error("Sign in before saving.");
     const profile=await myProfile();
@@ -436,7 +461,7 @@ window.CKCloud = (() => {
     if (await findTicketNumber(number)) throw Error("Duplicate ticket number. Nothing was saved.");
     const ticketId=crypto.randomUUID();
     const path=await CKTicketPhotos.upload({
-      file,ticketId,userId:session.user.id,accessToken:session.access_token
+      file:await compressTicketPhoto(file),ticketId,userId:session.user.id,accessToken:session.access_token
     });
     try {
       const saved=await saveOwnTicket({...ticket,photo_path:path});
